@@ -1,0 +1,8 @@
+# Add this package to an ESPHome device YAML.
+# Keep your own esphome:, api:, ota: and wifi: sections.
+packages:
+  screen:
+    url: https://github.com/CFenner/tessera-board-m5atoms3-0.85
+    ref: main
+    files: [packages/atoms3.yaml]
+    refresh: 0s

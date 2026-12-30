@@ -1,0 +1,20 @@
+substitutions:
+  GITHUB_REF: main
+  FONT_DIR: "https://raw.githubusercontent.com/MaxGramser/homeassistant_espscreen/${GITHUB_REF}/fonts"
+
+packages:
+  core:
+    url: https://github.com/MaxGramser/homeassistant_espscreen
+    ref: ${GITHUB_REF}
+    files:
+      - packages/core.yaml
+  board: !include boards/m5stack-atoms3.yaml
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/MaxGramser/homeassistant_espscreen.git
+      ref: ${GITHUB_REF}
+      path: components
+    refresh: 0s
+    components: [no_touch, smart_display]

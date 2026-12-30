@@ -1,0 +1,19 @@
+tessera_board: 1
+
+id: atoms3
+name: M5Stack
+model: AtomS3
+maker: CFenner
+version: "0.1.0"
+file: board.yaml
+
+works:
+  - Display and backlight
+  - "Key: next page, previous page and standby"
+  - Automatic rotation when the device is turned
+  - Wake-on-movement from standby
+does_not_work:
+  - "Touch: the board has no touch panel, so tiles show values and cannot be pressed"
+  - "Afterglow: the previous picture stays faintly visible for a while, most noticeably in dark mode"
+not_tested:
+  - AtomS3R and AtomS3 Lite, which have different hardware

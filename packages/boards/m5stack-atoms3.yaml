@@ -1,0 +1,218 @@
+# M5Stack AtomS3: ESP32-S3FN8 (8 MB flash, no PSRAM), 0.85 inch 128 x 128 GC9107 display, one key, MPU6886, no touch.
+packages:
+  tessera:
+    url: https://github.com/MaxGramser/homeassistant_espscreen
+    ref: ${GITHUB_REF}
+    refresh: 0s
+    files:
+      - packages/hardware/esp-idf.yaml
+      - packages/looks/compact.yaml
+      - packages/features/no-touch.yaml
+      - packages/features/backlight.yaml
+      - packages/features/self-test.yaml
+      - packages/features/hotspot.yaml
+
+substitutions:
+  BOARD_ID: "atoms3"
+  DEVICE_NAME: "atoms3-new"
+  DEVICE_FRIENDLY_NAME: "My AtomS3"
+  # The glass is really 213 dpi. A lower number makes everything smaller, so that one tile fits; 160 reads larger.
+  PANEL_W: "128"
+  PANEL_H: "128"
+  DISPLAY_DPI: "143"
+  # One tile a page. Tessera's bedside clock needs room for four cells to compile, so only the maximum is higher.
+  GRID_COLS: "1"
+  GRID_ROWS: "1"
+  GRID_MAX_ROWS: "4"
+  GRID_MAX_ROWS_PORTRAIT: "4"
+  LVGL_BUFFER_SIZE: "25%"
+  TOUCH_CONTROLLER: ""
+  # How the motion sensor sits against the glass, found on an AtomS3.
+  AUTO_ROTATE_OFFSET: "180"
+  AUTO_ROTATE_DIRECTION: "1"
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 8MB
+  cpu_frequency: 240MHz
+
+spi:
+  id: lcd
+  clk_pin: GPIO17
+  mosi_pin: GPIO21
+
+display:
+  - platform: mipi_spi
+    id: my_display
+    model: GC9107
+    spi_id: lcd
+    cs_pin: GPIO15
+    dc_pin: GPIO33
+    reset_pin: GPIO34
+    invert_colors: true
+    data_rate: 40MHz
+    update_interval: never
+    auto_clear_enabled: false
+
+# The backlight, straight on a PWM pin.
+output:
+  - platform: ledc
+    id: gpio_backlight_pwm
+    pin: GPIO16
+    frequency: 500Hz
+
+touchscreen:
+  - platform: no_touch
+    id: ts_touch
+    display: my_display
+
+# The MPU6886 motion sensor. Automatic rotation reads gravity from its accelerometer and sets Tessera's own
+# "Rotation" setting.
+i2c:
+  id: imu_bus
+  sda: GPIO38
+  scl: GPIO39
+
+switch:
+  # Off: the rotation stays as it is and can be chosen by hand with "Rotation" in Home Assistant.
+  - platform: template
+    id: auto_rotate
+    name: "Auto rotate"
+    icon: "mdi:screen-rotation"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+  # Picking up, tilting or knocking the board wakes it from standby. Name and behaviour follow Tessera's
+  # features/wake-when-moved.yaml, which needs a sensor of ESPHome's `motion` component; the MPU6886 is not one.
+  - platform: template
+    id: board_wake_when_moved
+    name: "Wake when moved"
+    icon: "mdi:gesture-swipe"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+script:
+  - id: board_moved
+    then:
+      - if:
+          condition:
+            lambda: 'return id(board_wake_when_moved).state && screen_standby::the().in_standby();'
+          then:
+            - lambda: 'id(wake_from).execute("the board moved", true);'
+
+globals:
+  - id: rotate_accel_x
+    type: float
+    initial_value: "0"
+
+# Without this the driver logs a line for every reading.
+logger:
+  logs:
+    mpu6886: INFO
+
+# Every reading goes to Tessera's detector (moved.h, in g and degrees a second) and none is ever published.
+# The driver reports x before y, so both are fresh when the rotation is worked out.
+sensor:
+  - platform: mpu6886
+    i2c_id: imu_bus
+    address: 0x68
+    update_interval: 100ms
+    accel_x:
+      id: imu_accel_x
+      internal: true
+      filters:
+        - lambda: |-
+            id(rotate_accel_x) = x;
+            if (moved::the().feel(moved::ACCELERATION, 0, x / 9.80665f, millis())) id(board_moved).execute();
+            return {};
+    accel_y:
+      id: imu_accel_y
+      internal: true
+      filters:
+        - lambda: |-
+            if (moved::the().feel(moved::ACCELERATION, 1, x / 9.80665f, millis())) id(board_moved).execute();
+            static int candidate = -1, seen = 0;
+            if (!id(auto_rotate).state) return {};
+            const float ax = id(rotate_accel_x) * ${AUTO_ROTATE_DIRECTION}, ay = x;
+            // Lying flat (less than 0.6 g in the plane of the glass): leave the rotation alone.
+            if (std::isnan(ax) || std::isnan(ay) || ax * ax + ay * ay < 36.0f) { seen = 0; return {}; }
+            // Where is up, clockwise from the top edge of the display?
+            const float angle = atan2f(ax, ay) * 57.2958f;
+            const int quarter = (int) lroundf(angle / 90.0f);
+            // In between two sides: do nothing, so the picture does not jump back and forth.
+            if (fabsf(angle - quarter * 90.0f) > 35.0f) { seen = 0; return {}; }
+            const int wanted = (quarter * 90 + ${AUTO_ROTATE_OFFSET} + 720) % 360;
+            if (wanted != candidate) { candidate = wanted; seen = 0; }
+            // Turn only after the position held for most of a second (10 readings a second).
+            if (++seen < 8 || wanted == settings_screen::rotation) return {};
+            ESP_LOGI("rotate", "x=%.1f y=%.1f m/s2, turning to %d degrees", ax, ay, wanted);
+            auto call = id(setting_rotation).make_call();
+            call.set_option(std::to_string(wanted) + "°");
+            call.perform();
+            return {};
+    accel_z:
+      id: imu_accel_z
+      internal: true
+      filters:
+        - lambda: |-
+            if (moved::the().feel(moved::ACCELERATION, 2, x / 9.80665f, millis())) id(board_moved).execute();
+            return {};
+    gyro_x:
+      id: imu_gyro_x
+      internal: true
+      filters:
+        - lambda: 'if (moved::the().feel(moved::TURNING, 0, x, millis())) id(board_moved).execute(); return {};'
+    gyro_y:
+      id: imu_gyro_y
+      internal: true
+      filters:
+        - lambda: 'if (moved::the().feel(moved::TURNING, 1, x, millis())) id(board_moved).execute(); return {};'
+    gyro_z:
+      id: imu_gyro_z
+      internal: true
+      filters:
+        - lambda: 'if (moved::the().feel(moved::TURNING, 2, x, millis())) id(board_moved).execute(); return {};'
+
+# The one key, under the display (GPIO41), modelled on Tessera's features/page-keys.yaml.
+binary_sensor:
+  - platform: gpio
+    id: board_key
+    name: "Key"
+    pin:
+      number: GPIO41
+      inverted: true
+      mode: {input: true, pullup: true}
+    filters:
+      - delayed_on_off: 20ms
+    on_multi_click:
+      # Pressed twice: the previous page.
+      - timing:
+          - ON for at most 500ms
+          - OFF for at most 300ms
+          - ON for at most 500ms
+          - OFF for at least 20ms
+        then:
+          - lambda: |-
+              glass_moment::key(millis());
+              touch_feedback::press();
+              if (screen_standby::the().act(millis())) runtime_tiles::touch_input::step_page(-1);
+      # Pressed once: the next page (after 300 ms, so a second press can still count).
+      - timing:
+          - ON for at most 500ms
+          - OFF for at least 300ms
+        then:
+          - lambda: |-
+              glass_moment::key(millis());
+              touch_feedback::press();
+              if (screen_standby::the().act(millis())) runtime_tiles::touch_input::step_page(1);
+      # Held: standby on or off.
+      - timing:
+          - ON for at least 700ms
+        then:
+          - lambda: |-
+              glass_moment::key(millis());
+              touch_feedback::press();
+              screen_standby::the().key(millis());
